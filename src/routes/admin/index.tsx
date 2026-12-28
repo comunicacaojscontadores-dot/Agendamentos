@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { listAdminBookings, adminCancelBooking } from "@/lib/booking.functions";
 import { Card } from "@/components/ui/card";
@@ -11,7 +11,7 @@ import {
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { toast } from "sonner";
-import { Ban, Building2, Calendar, Car, CalendarClock, CalendarDays, CheckCircle2, Clock, Mail, MapPin, Search, Users } from "lucide-react";
+import { Ban, Building2, Calendar, Car, CalendarClock, CalendarDays, CheckCircle2, Clock, Mail, Search, Users } from "lucide-react";
 import { formatDateBR, formatTime, formatTimeRange, isVehicle, numberLabel } from "@/lib/booking-utils";
 import { AdminPageHeader } from "@/components/admin/AdminPageHeader";
 
@@ -19,11 +19,35 @@ export const Route = createFileRoute("/admin/")({ component: AdminBookings });
 
 type Tone = "upcoming" | "past" | "cancelled";
 
+// Quantos registros do histórico aparecem por vez ("Ver mais" soma outro lote).
+const HISTORY_PAGE = 20;
+
+function startOfDay(d: Date) {
+  const r = new Date(d); r.setHours(0, 0, 0, 0);
+  return r;
+}
+
+function addDays(d: Date, n: number) {
+  const r = new Date(d); r.setDate(r.getDate() + n);
+  return r;
+}
+
+function dayTitle(day: Date) {
+  const today = startOfDay(new Date());
+  const name = formatDateBR(day);
+  if (+day === +today) return `Hoje · ${name}`;
+  if (+day === +addDays(today, 1)) return `Amanhã · ${name}`;
+  return name;
+}
+
 function AdminBookings() {
   const fetchBookings = useServerFn(listAdminBookings);
   const cancelBooking = useServerFn(adminCancelBooking);
   const [items, setItems] = useState<any[] | null>(null);
   const [q, setQ] = useState("");
+  const [tab, setTab] = useState<Tone>("upcoming");
+  const [roomId, setRoomId] = useState<string | null>(null); // null = todas
+  const [visible, setVisible] = useState(HISTORY_PAGE);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
 
   const reload = () => {
@@ -33,6 +57,7 @@ function AdminBookings() {
   };
 
   useEffect(reload, [fetchBookings]);
+  useEffect(() => setVisible(HISTORY_PAGE), [tab, roomId, q]);
 
   const handleCancel = async (id: string) => {
     setCancellingId(id);
@@ -56,7 +81,12 @@ function AdminBookings() {
     }
   };
 
+  // Salas que aparecem no filtro, na ordem natural do número (1, 2, 10…).
+  const rooms = [...new Map((items ?? []).filter((b) => b.rooms).map((b) => [b.room_id as string, b.rooms])).entries()]
+    .sort(([, a], [, b]) => (a.room_number ?? "").localeCompare(b.room_number ?? "", "pt-BR", { numeric: true }));
+
   const filtered = (items ?? []).filter((b) => {
+    if (roomId && b.room_id !== roomId) return false;
     if (!q) return true;
     const s = q.toLowerCase();
     return b.user_name?.toLowerCase().includes(s)
@@ -65,11 +95,16 @@ function AdminBookings() {
       || b.rooms?.room_number?.toLowerCase().includes(s);
   });
 
+  // Uma reserva só vira "realizada" quando termina; até lá fica em Próximos.
+  const now = new Date();
   const upcoming = filtered
-    .filter(b => b.status === "active" && new Date(b.starts_at) >= new Date())
+    .filter(b => b.status === "active" && new Date(b.ends_at) > now)
     .sort((a, b) => +new Date(a.starts_at) - +new Date(b.starts_at));
-  const past = filtered.filter(b => b.status === "active" && new Date(b.starts_at) < new Date());
+  const past = filtered.filter(b => b.status === "active" && new Date(b.ends_at) <= now);
   const cancelled = filtered.filter(b => b.status === "cancelled");
+
+  const current = tab === "upcoming" ? upcoming : tab === "past" ? past : cancelled;
+  const shown = tab === "upcoming" ? current : current.slice(0, visible);
 
   return (
     <div className="p-6 sm:p-8 max-w-5xl mx-auto">
@@ -81,33 +116,64 @@ function AdminBookings() {
         <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Buscar por nome, sala, e-mail…" className="pl-9 h-11 bg-surface shadow-soft" />
       </div>
 
-      {/* Cartões de resumo */}
-      <div className="grid grid-cols-3 gap-3 mb-8">
-        <StatCard icon={CalendarClock} label="Próximos" value={upcoming.length} tone="upcoming" />
-        <StatCard icon={CheckCircle2} label="Realizados" value={past.length} tone="past" />
-        <StatCard icon={Ban} label="Cancelados" value={cancelled.length} tone="cancelled" />
+      {/* Cartões de resumo: funcionam como abas */}
+      <div className="grid grid-cols-3 gap-3 mb-5">
+        <StatCard icon={CalendarClock} label="Próximos" value={upcoming.length} tone="upcoming" active={tab === "upcoming"} onClick={() => setTab("upcoming")} />
+        <StatCard icon={CheckCircle2} label="Realizados" value={past.length} tone="past" active={tab === "past"} onClick={() => setTab("past")} />
+        <StatCard icon={Ban} label="Cancelados" value={cancelled.length} tone="cancelled" active={tab === "cancelled"} onClick={() => setTab("cancelled")} />
       </div>
+
+      {/* Filtro por sala */}
+      {rooms.length > 1 && (
+        <div className="flex flex-wrap gap-2 mb-8">
+          <RoomChip active={roomId === null} onClick={() => setRoomId(null)}>Todas</RoomChip>
+          {rooms.map(([id, r]) => (
+            <RoomChip key={id} active={roomId === id} onClick={() => setRoomId(id)}>
+              {isVehicle(r) && <Car className="size-3.5" />}{r.name ?? numberLabel(r)}
+            </RoomChip>
+          ))}
+        </div>
+      )}
 
       {items === null ? (
         <div className="text-center py-16 text-muted-foreground">Carregando…</div>
       ) : (
-        <div className="space-y-10">
-          <Section title="Próximos" tone="upcoming" bookings={upcoming} onCancel={handleCancel} cancellingId={cancellingId} />
-          {past.length > 0 && <Section title="Realizados" tone="past" bookings={past} onCancel={handleCancel} cancellingId={cancellingId} />}
-          {cancelled.length > 0 && <Section title="Cancelados" tone="cancelled" bookings={cancelled} onCancel={handleCancel} cancellingId={cancellingId} />}
-        </div>
+        <>
+          <DayList tone={tab} bookings={shown} onCancel={handleCancel} cancellingId={cancellingId} />
+          {shown.length < current.length && (
+            <div className="text-center mt-6">
+              <Button variant="outline" onClick={() => setVisible((v) => v + HISTORY_PAGE)}>
+                Ver mais ({current.length - shown.length} restantes)
+              </Button>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
 }
 
-function StatCard({ icon: Icon, label, value, tone }: { icon: any; label: string; value: number; tone: Tone }) {
+function RoomChip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-medium transition ${active ? "border-secondary bg-secondary text-secondary-foreground" : "border-border bg-surface hover:border-secondary/40"}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function StatCard({ icon: Icon, label, value, tone, active, onClick }: { icon: any; label: string; value: number; tone: Tone; active: boolean; onClick: () => void }) {
   const badge =
     tone === "upcoming" ? "bg-primary-soft text-primary"
     : tone === "cancelled" ? "bg-destructive/10 text-destructive"
     : "bg-muted text-muted-foreground";
   return (
-    <Card className="p-4 bg-surface shadow-soft flex items-center gap-3">
+    <button type="button" aria-pressed={active} onClick={onClick} className="text-left rounded-xl">
+    <Card className={`p-4 bg-surface shadow-soft hover:shadow-card transition flex items-center gap-3 ${active ? "border-secondary ring-1 ring-secondary" : ""}`}>
       <div className={`size-10 rounded-lg grid place-items-center shrink-0 ${badge}`}>
         <Icon className="size-5" />
       </div>
@@ -116,103 +182,85 @@ function StatCard({ icon: Icon, label, value, tone }: { icon: any; label: string
         <div className="text-xs text-muted-foreground mt-1 truncate">{label}</div>
       </div>
     </Card>
+    </button>
   );
 }
 
-interface SectionProps {
-  title: string;
+interface DayListProps {
   tone: Tone;
   bookings: any[];
   onCancel: (id: string) => void;
   cancellingId: string | null;
 }
 
-function Section({ title, tone, bookings, onCancel, cancellingId }: SectionProps) {
-  const dot =
-    tone === "upcoming" ? "bg-primary"
-    : tone === "cancelled" ? "bg-destructive"
-    : "bg-muted-foreground/40";
-
+function DayList({ tone, bookings, onCancel, cancellingId }: DayListProps) {
   if (!bookings.length) return (
-    <div>
-      <SectionLabel title={title} count={0} dot={dot} />
-      <Card className="p-8 text-center text-muted-foreground text-sm bg-surface shadow-soft">Nada por aqui.</Card>
-    </div>
+    <Card className="p-8 text-center text-muted-foreground text-sm bg-surface shadow-soft">Nada por aqui.</Card>
   );
 
-  // Agrupa os agendamentos por sala, preservando a ordem (já vêm ordenados por data).
-  const groups: { roomId: string; room: any; items: any[] }[] = [];
-  const byRoom = new Map<string, number>();
+  // Agrupa por dia. Em Próximos, uma reserva de vários dias aparece em cada dia
+  // que ocupa (de hoje em diante), para mostrar que o item está reservado.
+  const today = startOfDay(new Date());
+  const byDay = new Map<number, any[]>();
   for (const b of bookings) {
-    const key = b.room_id ?? "sem-sala";
-    if (!byRoom.has(key)) {
-      byRoom.set(key, groups.length);
-      groups.push({ roomId: key, room: b.rooms, items: [] });
+    const first = startOfDay(new Date(b.starts_at));
+    const last = tone === "upcoming" ? startOfDay(new Date(b.ends_at)) : first;
+    for (let d = tone === "upcoming" && first < today ? today : first; d <= last; d = addDays(d, 1)) {
+      byDay.set(+d, [...(byDay.get(+d) ?? []), b]);
     }
-    groups[byRoom.get(key)!].items.push(b);
   }
-  // Ordena as salas por número (1, 2, 10… na ordem natural).
-  groups.sort((a, b) =>
-    (a.room?.room_number ?? "").localeCompare(b.room?.room_number ?? "", "pt-BR", { numeric: true })
-  );
+  // Próximos: do mais perto ao mais longe. Histórico: do mais recente ao mais antigo.
+  const days = [...byDay.entries()].sort(([a], [b]) => (tone === "upcoming" ? a - b : b - a));
 
   return (
-    <div>
-      <SectionLabel title={title} count={bookings.length} dot={dot} />
-      <div className="space-y-7">
-        {groups.map((g) => (
-          <div key={g.roomId}>
-            {/* Cabeçalho da sala */}
-            <div className="flex items-center gap-2.5 flex-wrap mb-3 pb-2.5 border-b border-border">
-              <div className="size-8 rounded-lg bg-primary-soft text-primary grid place-items-center shrink-0">
-                {isVehicle(g.room) ? <Car className="size-4" /> : <Building2 className="size-4" />}
-              </div>
-              <h3 className="font-display font-bold">{g.room?.name ?? numberLabel(g.room)}</h3>
-              <Badge variant="outline" className="text-[10px]">{numberLabel(g.room)}</Badge>
-              {g.room?.location && (
-                <span className="text-xs text-muted-foreground flex items-center gap-1"><MapPin className="size-3" /> {g.room.location}</span>
-              )}
-              <span className="ml-auto text-xs text-muted-foreground bg-muted rounded-full px-2.5 py-0.5">
-                {g.items.length} {g.items.length === 1 ? "reserva" : "reservas"}
-              </span>
-            </div>
-            <div className="grid gap-3">
-              {g.items.map((b) => (
-                <BookingCard key={b.id} b={b} tone={tone} onCancel={onCancel} cancellingId={cancellingId} />
-              ))}
-            </div>
+    <div className="space-y-8">
+      {days.map(([day, list]) => (
+        <div key={day}>
+          <div className="flex items-center gap-2 mb-3 pb-2.5 border-b border-border">
+            <Calendar className="size-4 text-primary" />
+            <h2 className="font-display font-bold first-letter:uppercase">{dayTitle(new Date(day))}</h2>
+            <span className="ml-auto text-xs text-muted-foreground bg-muted rounded-full px-2.5 py-0.5">
+              {list.length} {list.length === 1 ? "reserva" : "reservas"}
+            </span>
           </div>
-        ))}
-      </div>
+          <div className="grid gap-3">
+            {list.map((b) => (
+              <BookingCard key={b.id} b={b} day={new Date(day)} tone={tone} onCancel={onCancel} cancellingId={cancellingId} />
+            ))}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
 
-function SectionLabel({ title, count, dot }: { title: string; count: number; dot: string }) {
-  return (
-    <div className="flex items-center gap-2 mb-4">
-      <span className={`size-2 rounded-full ${dot}`} />
-      <h2 className="text-sm font-semibold text-foreground uppercase tracking-wider">{title}</h2>
-      <span className="text-xs text-muted-foreground font-medium">{count}</span>
-    </div>
-  );
-}
-
-function BookingCard({ b, tone, onCancel, cancellingId }: { b: any; tone: Tone; onCancel: (id: string) => void; cancellingId: string | null }) {
+function BookingCard({ b, day, tone, onCancel, cancellingId }: { b: any; day: Date; tone: Tone; onCancel: (id: string) => void; cancellingId: string | null }) {
   const accent =
     tone === "upcoming" ? "border-l-primary"
     : tone === "cancelled" ? "border-l-destructive"
     : "border-l-border";
   const dim = tone === "past" ? "opacity-75" : "";
   const isCancelled = b.status === "cancelled";
+  const start = new Date(b.starts_at);
+  const end = new Date(b.ends_at);
+  const ongoing = tone === "upcoming" && start <= new Date();
+  // Dia seguinte de uma reserva de vários dias: mostra quando ela começou.
+  const continued = +startOfDay(start) !== +day;
 
   return (
     <Card className={`p-5 bg-surface border-l-4 ${accent} ${dim} shadow-soft hover:shadow-card transition-shadow`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-display font-bold flex items-center gap-1.5"><Calendar className="size-4 text-primary" /> {formatDateBR(new Date(b.starts_at))}</span>
-            <span className="text-sm text-muted-foreground flex items-center gap-1.5"><Clock className="size-3.5" /> {formatTimeRange(new Date(b.starts_at), new Date(b.ends_at))}</span>
+            <span className="font-display font-bold flex items-center gap-1.5">
+              <Clock className="size-4 text-primary" />
+              {continued && `Desde ${start.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" })}, `}{formatTimeRange(start, end)}
+            </span>
+            <span className="text-sm font-medium flex items-center gap-1.5">
+              {isVehicle(b.rooms) ? <Car className="size-3.5 text-muted-foreground" /> : <Building2 className="size-3.5 text-muted-foreground" />}
+              {b.rooms?.name ?? numberLabel(b.rooms)}
+            </span>
+            {ongoing && <Badge className="bg-success/15 text-success border-0">Em andamento</Badge>}
             {isCancelled && <Badge variant="destructive">Cancelado</Badge>}
           </div>
         </div>
